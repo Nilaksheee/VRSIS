@@ -39,3 +39,17 @@ jest.mock('./src/components/GlobalLicenseWrapper', () => {
   const Passthrough = ({ children }) => React.createElement(React.Fragment, null, children);
   return { __esModule: true, default: Passthrough };
 });
+
+jest.mock('./src/api/client', () => {
+  const stub = {
+    get: jest.fn(async () => ({ data: { Data: [] } })),
+    post: jest.fn(async () => ({ data: {} })),
+    put: jest.fn(async () => ({ data: {} })),
+    delete: jest.fn(async () => ({ data: {} })),
+    interceptors: {
+      request: { use: jest.fn() },
+      response: { use: jest.fn() },
+    },
+  };
+  return { __esModule: true, default: stub };
+});

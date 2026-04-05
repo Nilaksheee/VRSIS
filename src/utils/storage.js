@@ -3,6 +3,25 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const TOKEN_KEY = 'user_session_token';
 const USER_KEY = 'user_info';
 const MODULES_KEY = 'user_modules';
+const GIS_DATA_KEY = 'gis_data';
+
+export const setGisData = async (data) => {
+  try {
+    await AsyncStorage.setItem(GIS_DATA_KEY, JSON.stringify(data));
+  } catch (error) {
+    console.error('Error saving GIS data', error);
+  }
+};
+
+export const getGisData = async () => {
+  try {
+    const jsonValue = await AsyncStorage.getItem(GIS_DATA_KEY);
+    return jsonValue != null ? JSON.parse(jsonValue) : null;
+  } catch (error) {
+    console.error('Error getting GIS data', error);
+    return null;
+  }
+};
 
 export const setToken = async (token) => {
   try {

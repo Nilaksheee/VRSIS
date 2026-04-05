@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Modal, Image, ScrollView, Alert, PermissionsAndroid, Platform, Animated, PanResponder, Vibration } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState,useMemo } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Modal, Image, ScrollView, Alert, PermissionsAndroid, Platform, Animated, PanResponder, Vibration, Pressable } from 'react-native';
 import { WebView } from 'react-native-webview';
 import Icon from 'react-native-vector-icons/Ionicons';
 import { useNavigation, DrawerActions } from '@react-navigation/native';
@@ -9,6 +9,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import COLORS from '../../theme/colors';
 import { getBlinkingCamerasApi, getCameraDataApi, getDeviceDataForTablesApi, getManualTransactionsApi, getRealtimeEventsApi, getStartEndPointsApi } from '../../api/home.api';
 import { openEmergency } from '../../features/emergency/emergencySlice';
+import { getGisData, setGisData } from '../../utils/storage';
 
 const getAnyArray = (obj, keys) => {
   for (const k of keys) {
@@ -118,7 +119,11 @@ const MapScreen = () => {
   const navigation = useNavigation();
   const dispatch = useDispatch();
   const lastIncident = useSelector((state) => state?.emergency?.lastIncident);
+  const lastPriorityOneIncident = useSelector((state) => state?.emergency?.lastPriorityOneIncident);
+  const incidentsQueue = useSelector((state) => state?.emergency?.incidentsQueue || []);
   const emergencyEventTypeIds = useSelector((state) => state?.emergency?.emergencyEventTypeIds || []);
+  const currentIncident = useSelector((state) => state?.emergency?.incident);
+  const blinkingCameras = useSelector((state) => state?.emergency?.blinkingCameras || []);
   const [loading, setLoading] = useState(true);
   const [points, setPoints] = useState(null);
   const [mapCameras, setMapCameras] = useState([]);
@@ -145,12 +150,155 @@ const MapScreen = () => {
   const [mapReady, setMapReady] = useState(false);
   const [blinkingItems, setBlinkingItems] = useState([]);
   const [manualTransactions, setManualTransactions] = useState([]);
+  const [webViewKey, setWebViewKey] = useState(0);
+  const lastGoodPointsRef = useRef(null);
+  const lastGoodCamerasRef = useRef([]);
 
   const ambulancePos = useRef(new Animated.ValueXY({ x: 16, y: 84 })).current;
+  const lastAmbulanceTapRef = useRef(0);
+  const handleAmbulancePress = useCallback(() => {
+    const isAccidentEvent = (raw, eventTypeId) => {
+      const id = Number(
+        eventTypeId ??
+          raw?.EventTypeId ??
+          raw?.eventTypeId ??
+          raw?.EventId ??
+          raw?.eventId ??
+          null
+      );
+      if (Number.isFinite(id) && emergencyEventTypeIds.includes(id)) return true;
+      const s = [
+        raw?.AccidentType,
+        raw?.accidentType,
+        raw?.AccidentTypeName,
+        raw?.accidentTypeName,
+        raw?.EventTypeName,
+        raw?.eventTypeName,
+        raw?.EventLongName,
+        raw?.eventLongName,
+        raw?.EventShortName,
+        raw?.eventShortName,
+        raw?.EventName,
+        raw?.eventName,
+      ]
+        .filter(Boolean)
+        .map((v) => String(v).toLowerCase());
+      if (s.some((v) => v.includes('accident'))) return true;
+      return !!(raw?.AccidentType || raw?.AccidentTypeName || raw?.accidentType || raw?.accidentTypeName);
+    };
+
+    const isPriorityOne = (raw) => {
+      const pick = (obj) => {
+        const v =
+          obj?.EventPriority ??
+          obj?.eventPriority ??
+          obj?.Priority ??
+          obj?.priority ??
+          obj?.PriorityName ??
+          obj?.priorityName ??
+          null;
+        return v;
+      };
+      const pr = pick(raw);
+      const num = Number(pr);
+      if (Number.isFinite(num)) return num === 1;
+      const s = (pr != null ? String(pr) : '').toLowerCase().trim();
+      return (
+        s === '1' ||
+        s === 'p1' ||
+        s === 'priority 1' ||
+        s === 'priority-1' ||
+        s === 'priority1' ||
+        s.includes('priority 1') ||
+        s.includes('p1')
+      );
+    };
+    const buildWrap = (src) => {
+      const raw = src?.raw || src;
+      const payloadKey = (src?.key ?? '').toString().trim();
+      const rawId = String(
+        raw?.TransactionId ??
+        raw?.transactionId ??
+        raw?.IncidentId ??
+        raw?.incidentId ??
+        raw?.ID ??
+        raw?.Id ??
+        raw?.id ??
+        ''
+      );
+      const eventTypeId = Number(
+        src?.eventTypeId ??
+        raw?.EventTypeId ??
+        raw?.eventTypeId ??
+        raw?.EventId ??
+        raw?.eventId ??
+        null
+      );
+      const key = payloadKey || (rawId ? `${rawId}_${eventTypeId || '0'}` : `p1acc_${Date.now()}`);
+      return {
+        key,
+        eventTypeId,
+        arrivedAt: src?.arrivedAt || Date.now(),
+        raw,
+        type: 'incident',
+        isOverspeed: false,
+        showAmbulanceOnly: true,
+      };
+    };
+
+    if (lastPriorityOneIncident && lastPriorityOneIncident?.isOverspeed !== true) {
+      const wrap = buildWrap(lastPriorityOneIncident);
+      dispatch(openEmergency({ ...wrap, force: true }));
+      return;
+    }
+
+    const all = []
+      .concat((incidentsQueue || []))
+      .concat(currentIncident ? [currentIncident] : [])
+      .concat(lastIncident ? [lastIncident] : [])
+      .concat(lastPriorityOneIncident ? [lastPriorityOneIncident] : []);
+    const candidates = all
+      .map(it => ({ it, raw: it?.raw || it }))
+      .filter(x => {
+        if (!x || !x.raw || x.it?.isOverspeed === true) return false;
+        const eventTypeId = x.it?.eventTypeId ?? Number(x.raw?.EventTypeId ?? x.raw?.eventTypeId ?? x.raw?.EventId ?? x.raw?.eventId ?? null);
+        if (!isAccidentEvent(x.raw, eventTypeId)) return false;
+        const byRaw = isPriorityOne(x.raw);
+        const byWrapPriority = Number(x.it?.priority) === 1;
+        return byRaw || byWrapPriority;
+      });
+    candidates.sort((a, b) => {
+      const at = Number(a.it?.arrivedAt || a.it?.openedAt || 0);
+      const bt = Number(b.it?.arrivedAt || b.it?.openedAt || 0);
+      return bt - at;
+    });
+    const pick = candidates.length > 0
+      ? candidates[0].it
+      : (
+        lastPriorityOneIncident &&
+        lastPriorityOneIncident?.isOverspeed !== true &&
+        isAccidentEvent(lastPriorityOneIncident?.raw || lastPriorityOneIncident, lastPriorityOneIncident?.eventTypeId)
+          ? lastPriorityOneIncident
+          : null
+      );
+    if (pick) {
+      const wrap = buildWrap(pick);
+      dispatch(openEmergency({ ...wrap, force: true }));
+    }
+  }, [incidentsQueue, currentIncident, lastIncident, lastPriorityOneIncident, dispatch, emergencyEventTypeIds]);
+
+  const handleAmbulancePressSafe = useCallback(() => {
+    const now = Date.now();
+    if (now - lastAmbulanceTapRef.current < 700) return;
+    lastAmbulanceTapRef.current = now;
+    handleAmbulancePress();
+  }, [handleAmbulancePress]);
   const ambulancePan = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 2 || Math.abs(g.dy) > 2,
+      onStartShouldSetPanResponder: () => false,
+      onStartShouldSetPanResponderCapture: () => false,
+      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 8 || Math.abs(g.dy) > 8,
+      onMoveShouldSetPanResponderCapture: (_, g) => Math.abs(g.dx) > 8 || Math.abs(g.dy) > 8,
       onPanResponderGrant: () => {
         ambulancePos.setOffset(ambulancePos.__getValue());
         ambulancePos.setValue({ x: 0, y: 0 });
@@ -158,37 +306,7 @@ const MapScreen = () => {
       onPanResponderMove: Animated.event([null, { dx: ambulancePos.x, dy: ambulancePos.y }], { useNativeDriver: false }),
       onPanResponderRelease: (_, g) => {
         ambulancePos.flattenOffset();
-        const isTap = Math.abs(g.dx) < 5 && Math.abs(g.dy) < 5;
-        if (!isTap) return;
-        if (lastIncident) {
-          dispatch(openEmergency(lastIncident));
-          return;
-        }
-        (async () => {
-          try {
-            const res = await getRealtimeEventsApi();
-            const payload = res?.Data ?? res?.data ?? res;
-            const arr = Array.isArray(payload) ? payload : (payload ? [payload] : []);
-            const ids = (Array.isArray(emergencyEventTypeIds) ? emergencyEventTypeIds : [])
-              .map((x) => Number(x))
-              .filter((n) => Number.isFinite(n) && n > 0);
-            const idSet = new Set(ids);
-            const pick = (rows) => {
-              for (let i = rows.length - 1; i >= 0; i -= 1) {
-                const e = rows[i]?.Data ?? rows[i]?.data ?? rows[i];
-                const et =
-                  Number(e?.EventTypeId ?? e?.eventTypeId ?? e?.EventTypeID ?? e?.eventTypeID ?? e?.EventType ?? e?.eventType ?? e?.EventId ?? e?.eventId);
-                if (idSet.size && (!Number.isFinite(et) || !idSet.has(et))) continue;
-                if (Number.isFinite(et)) return { eventTypeId: et, raw: e };
-                return { eventTypeId: null, raw: e };
-              }
-              return null;
-            };
-            const hit = pick(arr);
-            if (hit && hit.raw) dispatch(openEmergency(hit));
-          } catch (e) {
-          }
-        })();
+        return;
       },
       onPanResponderTerminate: () => {
         ambulancePos.flattenOffset();
@@ -277,28 +395,124 @@ const MapScreen = () => {
   const arrowIconUrl = preferAndroidAssetIcons('player.png', getBundledIconCandidates(require('../../assets/icons/player.png')));
   const playerIconUrl = preferAndroidAssetIcons('player.png', getBundledIconCandidates(require('../../assets/icons/player.png')));
 
+  const withTimeout = useCallback((promise, ms) => {
+    let timeoutId;
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Request timed out')), ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timeoutId));
+  }, []);
+
   const fetchMapData = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
 
-      const [pointsRes, camerasRes] = await Promise.all([
-        getStartEndPointsApi(),
-        getCameraDataApi(),
-      ]);
-
-      if (pointsRes?.Success && pointsRes?.Data) {
-        setPoints(pointsRes.Data);
-      } else {
-        setPoints(null);
-        setError(pointsRes?.Message || "Failed to fetch points");
+      // 1. Check persistence first on refresh if it's the first time
+      if (!lastGoodPointsRef.current) {
+        const stored = await getGisData();
+        if (stored) {
+          if (stored.points) {
+            setPoints(stored.points);
+            lastGoodPointsRef.current = stored.points;
+          }
+          if (Array.isArray(stored.mapCameras)) {
+            setMapCameras(stored.mapCameras);
+            lastGoodCamerasRef.current = stored.mapCameras;
+          } else if (Array.isArray(stored.cameras)) {
+            setMapCameras(stored.cameras);
+            lastGoodCamerasRef.current = stored.cameras;
+          }
+          if (Array.isArray(stored.liveCameras)) {
+            setLiveCameras(stored.liveCameras);
+          }
+          if (Array.isArray(stored.liveVmsDevices)) {
+            setLiveVmsDevices(stored.liveVmsDevices);
+          }
+          if (stored.lastLiveUpdatedAt) {
+            setLastLiveUpdatedAt(new Date(stored.lastLiveUpdatedAt));
+          }
+          // Stop full-screen loading if we have cached data to show
+          if (stored.points || (Array.isArray(stored.mapCameras) && stored.mapCameras.length > 0) || (Array.isArray(stored.liveCameras) && stored.liveCameras.length > 0)) {
+            setLoading(false);
+          }
+        }
       }
 
+      // 2. Fetch from API
+      const [pSet, cSet] = await Promise.allSettled([
+        withTimeout(getStartEndPointsApi(), 15000),
+        withTimeout(getCameraDataApi(), 15000),
+      ]);
+      const pointsRes = pSet.status === 'fulfilled' ? pSet.value : null;
+      const camerasRes = cSet.status === 'fulfilled' ? cSet.value : null;
+
+      const extractPoints = (res) => {
+        const r = res ?? {};
+        const data = r?.Data ?? r?.data ?? r;
+        const sp =
+          data?.StartPoint ?? data?.startPoint ??
+          r?.StartPoint ?? r?.startPoint ?? null;
+        const ep =
+          data?.EndPoint ?? data?.endPoint ??
+          r?.EndPoint ?? r?.endPoint ?? null;
+        if (sp && ep) return { StartPoint: String(sp), EndPoint: String(ep) };
+        return null;
+      };
+      const pts = extractPoints(pointsRes);
+      let nextPoints = pts;
+
       const cameraList = camerasRes?.Data || [];
-      if (Array.isArray(cameraList)) {
+      const currentGis = await getGisData() || {};
+      
+      if (Array.isArray(cameraList) && cameraList.length > 0) {
         setMapCameras(cameraList);
+        if (!nextPoints) {
+          // Derive rough start/end from camera coordinates as a fallback
+          const cams = normalizeCameras(cameraList).filter(c => typeof c.lat === 'number' && typeof c.lng === 'number');
+          if (cams.length > 0) {
+            const lats = cams.map(c => c.lat);
+            const lngs = cams.map(c => c.lng);
+            const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+            const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+            nextPoints = {
+              StartPoint: `${minLat}, ${minLng}`,
+              EndPoint: `${maxLat}, ${maxLng}`,
+            };
+          }
+        }
       } else {
-        setMapCameras([]);
+        // If API fails but we have last good, keep last good
+        if (lastGoodCamerasRef.current?.length > 0) {
+          setMapCameras(lastGoodCamerasRef.current);
+        } else if (Array.isArray(currentGis.mapCameras)) {
+          setMapCameras(currentGis.mapCameras);
+        } else {
+          setMapCameras([]);
+        }
+      }
+
+      setPoints(nextPoints || lastGoodPointsRef.current || currentGis.points || null);
+      
+      // Update persistence if we got valid data
+      if (nextPoints || (Array.isArray(cameraList) && cameraList.length > 0)) {
+        if (nextPoints) lastGoodPointsRef.current = nextPoints;
+        if (Array.isArray(cameraList) && cameraList.length > 0) lastGoodCamerasRef.current = cameraList;
+        
+        await setGisData({
+          ...currentGis,
+          points: lastGoodPointsRef.current,
+          mapCameras: lastGoodCamerasRef.current,
+          cameras: lastGoodCamerasRef.current // backward compatibility
+        });
+      }
+
+      if (!pts && (!Array.isArray(cameraList) || cameraList.length === 0)) {
+        if (lastGoodPointsRef.current || (lastGoodCamerasRef.current && lastGoodCamerasRef.current.length > 0)) {
+          if (!nextPoints && lastGoodPointsRef.current) setPoints(lastGoodPointsRef.current);
+        } else {
+          setError(pointsRes?.Message || "Failed to fetch GIS points. Please check your internet connection.");
+        }
       }
 
       const baseOptions = [
@@ -311,36 +525,82 @@ const MapScreen = () => {
       setFilterOptions(baseOptions);
       setSelectedFilter((prev) => (baseOptions.some((o) => o.value === prev) ? prev : 'all'));
     } catch (err) {
-      setError(err.message);
+      if (!lastGoodPointsRef.current) {
+        setError(err?.message || 'Something went wrong while fetching map data');
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [normalizeCameras, withTimeout]);
 
   useEffect(() => {
     fetchMapData();
   }, [fetchMapData]);
 
+  const hasHydratedLiveRef = useRef(false);
+
   const fetchLiveTables = useCallback(async () => {
     try {
       setLiveLoading(true);
-      const res = await getDeviceDataForTablesApi();
-      const { cameras: camArr, vms: vmsArr } = extractTables(res);
-      const camRows = (Array.isArray(camArr) ? camArr : []).map(normalizeDeviceRow);
-      const vmsRows = (Array.isArray(vmsArr) ? vmsArr : []).map(normalizeDeviceRow);
-      setLiveCameras(camRows);
-      setLiveVmsDevices(vmsRows);
-      const allForMap = [
-        ...(Array.isArray(camArr) ? camArr : []),
-        ...(Array.isArray(vmsArr) ? vmsArr : []),
-      ];
-      setMapCameras(allForMap);
-      setLastLiveUpdatedAt(new Date());
+
+      // 1. Try to load from persistence first if not already hydrated
+      if (!hasHydratedLiveRef.current) {
+        const stored = await getGisData();
+        if (stored) {
+          if (Array.isArray(stored.liveCameras)) setLiveCameras(stored.liveCameras);
+          if (Array.isArray(stored.liveVmsDevices)) setLiveVmsDevices(stored.liveVmsDevices);
+          if (stored.lastLiveUpdatedAt) setLastLiveUpdatedAt(new Date(stored.lastLiveUpdatedAt));
+          if (Array.isArray(stored.liveCameras) && stored.liveCameras.length > 0) setLoading(false);
+        }
+        hasHydratedLiveRef.current = true;
+      }
+
+      // Use a shorter timeout for live tables to prevent hanging
+      const res = await withTimeout(getDeviceDataForTablesApi(), 8000); 
+      
+      if (res && typeof res === 'object') {
+        const { cameras: camArr, vms: vmsArr } = extractTables(res);
+        const camRows = (Array.isArray(camArr) ? camArr : []).map(normalizeDeviceRow);
+        const vmsRows = (Array.isArray(vmsArr) ? vmsArr : []).map(normalizeDeviceRow);
+        
+        setLiveCameras(camRows);
+        setLiveVmsDevices(vmsRows);
+        
+        const allForMap = [
+          ...(Array.isArray(camArr) ? camArr : []),
+          ...(Array.isArray(vmsArr) ? vmsArr : []),
+        ];
+        setMapCameras(allForMap);
+        
+        const now = new Date();
+        setLastLiveUpdatedAt(now);
+
+        // Save to persistence
+        const currentGis = await getGisData() || {};
+        await setGisData({
+          ...currentGis,
+          liveCameras: camRows,
+          liveVmsDevices: vmsRows,
+          lastLiveUpdatedAt: now.toISOString(),
+          mapCameras: allForMap
+        });
+      }
     } catch (e) {
+      console.log('Error fetching live tables (likely timeout):', e.message);
+      // On error, try to restore from storage one more time to be sure
+      if (liveCameras.length === 0) {
+        const stored = await getGisData();
+        if (stored && Array.isArray(stored.liveCameras)) {
+          setLiveCameras(stored.liveCameras);
+          setLiveVmsDevices(stored.liveVmsDevices || []);
+          if (stored.lastLiveUpdatedAt) setLastLiveUpdatedAt(new Date(stored.lastLiveUpdatedAt));
+        }
+      }
     } finally {
       setLiveLoading(false);
+      setLoading(false); // Always ensure main loader is gone
     }
-  }, []);
+  }, [withTimeout, liveCameras.length]);
 
   useEffect(() => {
     fetchLiveTables();
@@ -849,7 +1109,7 @@ const MapScreen = () => {
 
   const parseCoords = (coordStr) => {
     if (!coordStr) return null;
-    const parts = coordStr.split(',');
+    const parts = String(coordStr).replace(/\s+/g, '').split(',');
     return {
       lat: parseFloat(parts[0]),
       lng: parseFloat(parts[1]),
@@ -952,6 +1212,63 @@ const MapScreen = () => {
         navigation.navigate('LiveView', { code, name, url: u });
       };
 
+      if (type === 'open_ambulance') {
+        const inc = msg?.incident || {};
+        const raw = inc;
+        const eventTypeId = Number(
+          inc?.eventTypeId ??
+          inc?.EventTypeId ??
+          inc?.eventTypeID ??
+          inc?.EventId ??
+          inc?.eventId ??
+          null
+        );
+        const pr = Number(
+          raw?.EventPriority ??
+          raw?.eventPriority ??
+          raw?.Priority ??
+          raw?.priority ??
+          raw?.PriorityName ??
+          raw?.priorityName ??
+          null
+        );
+        const prText = (raw?.EventPriority ?? raw?.eventPriority ?? raw?.Priority ?? raw?.priority ?? raw?.PriorityName ?? raw?.priorityName ?? '')
+          .toString()
+          .toLowerCase()
+          .trim();
+        const isP1 = Number.isFinite(pr) ? pr === 1 : (prText === '1' || prText === 'p1' || prText.includes('priority 1') || prText.includes('p1'));
+        const accidentText = [
+          raw?.AccidentType,
+          raw?.accidentType,
+          raw?.AccidentTypeName,
+          raw?.accidentTypeName,
+          raw?.EventTypeName,
+          raw?.eventTypeName,
+          raw?.EventLongName,
+          raw?.eventLongName,
+          raw?.EventShortName,
+          raw?.eventShortName,
+          raw?.EventName,
+          raw?.eventName,
+        ]
+          .filter(Boolean)
+          .map((v) => String(v).toLowerCase());
+        const byText = accidentText.some((v) => v.includes('accident')) || !!(raw?.AccidentType || raw?.AccidentTypeName || raw?.accidentType || raw?.accidentTypeName);
+        const byId = Number.isFinite(eventTypeId) && emergencyEventTypeIds.includes(eventTypeId);
+        const isAccident = byId || byText;
+        if (!isP1 || !isAccident) return;
+
+        dispatch(openEmergency({
+          eventTypeId,
+          raw,
+          type: 'incident',
+          isOverspeed: false,
+          showAmbulanceOnly: true,
+          force: true,
+        }));
+        return;
+      }
+
       if (type === 'open_device_camera') {
         const code = (msg?.device?.code ?? '').toString().trim();
         const name = (msg?.device?.name ?? '').toString().trim();
@@ -974,7 +1291,7 @@ const MapScreen = () => {
       }
     } catch (e) {
     }
-  }, [navigation, openSystemCamera]);
+  }, [navigation, openSystemCamera, dispatch, emergencyEventTypeIds]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -987,10 +1304,25 @@ const MapScreen = () => {
   useEffect(() => {
     if (!mapReady) return;
     try {
-      webViewRef.current?.postMessage(JSON.stringify({ type: 'blinking_update', items: blinkingItems }));
+      const apiItems = Array.isArray(blinkingItems) ? blinkingItems : [];
+      const reduxItems = Array.isArray(blinkingCameras) ? blinkingCameras : [];
+      
+      const combined = [...apiItems];
+      const seenCodes = new Set(apiItems.map(it => String(it.code || '').trim()));
+      
+      const now = Date.now();
+      for (const it of reduxItems) {
+        const c = String(it.code || '').trim();
+        if (!c || seenCodes.has(c)) continue;
+        if (it.expiresAt && it.expiresAt < now) continue;
+        combined.push({ code: c, color: it.color || 'red' });
+        seenCodes.add(c);
+      }
+
+      webViewRef.current?.postMessage(JSON.stringify({ type: 'blinking_update', items: combined }));
     } catch (e) {
     }
-  }, [mapReady, blinkingItems]);
+  }, [mapReady, blinkingItems, blinkingCameras]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -1000,7 +1332,7 @@ const MapScreen = () => {
     }
   }, [mapReady, manualTransactions]);
 
-  const mapHtml = `
+  const mapHtml = useMemo(() => `
     <!DOCTYPE html>
     <html>
     <head>
@@ -1247,6 +1579,17 @@ const MapScreen = () => {
                 code: (code ?? '').toString(),
                 name: (name ?? '').toString(),
               }
+            }));
+          } catch (e) {}
+          return false;
+        };
+
+        window.openAmbulance = (incident) => {
+          try {
+            if (!window.ReactNativeWebView) return false;
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'open_ambulance',
+              incident: incident || {}
             }));
           } catch (e) {}
           return false;
@@ -1963,7 +2306,7 @@ const MapScreen = () => {
       </script>
     </body>
     </html>
-  `;
+  `, [startCoords, endCoords, startIconUrl, endIconUrl, cameraIconUrl, cctvCameraIconUrl, cameraOnlineIconUrl, cameraOfflineIconUrl, ptzOnlineIconUrl, ptzOfflineIconUrl, vmsOnlineIconUrl, vmsOfflineIconUrl, arrowIconUrl, playerIconUrl]);
 
   return (
     <View style={styles.container}>
@@ -1997,6 +2340,7 @@ const MapScreen = () => {
           <View style={styles.body}>
             <View style={styles.mapWrap}>
               <WebView
+                key={`webview_${webViewKey}`}
                 ref={webViewRef}
                 originWhitelist={['*']}
                 source={Platform.OS === 'android' ? { html: mapHtml, baseUrl: 'file:///android_asset/' } : { html: mapHtml }}
@@ -2013,6 +2357,21 @@ const MapScreen = () => {
                 onMessage={handleMapMessage}
                 onLoadStart={() => setMapReady(false)}
                 onLoadEnd={() => setMapReady(true)}
+                onError={(syntheticEvent) => {
+                  const { nativeEvent } = syntheticEvent;
+                  console.warn('WebView error: ', nativeEvent);
+                  // Optional: auto-retry once
+                  if (webViewKey < 3) setWebViewKey(prev => prev + 1);
+                }}
+                onRenderProcessGone={(syntheticEvent) => {
+                  const { nativeEvent } = syntheticEvent;
+                  console.warn('WebView process gone: ', nativeEvent);
+                  setWebViewKey(prev => prev + 1);
+                }}
+                onHttpError={(syntheticEvent) => {
+                  const { nativeEvent } = syntheticEvent;
+                  console.warn('WebView HTTP error: ', nativeEvent);
+                }}
               />
 
               <TouchableOpacity style={styles.filterFloating} onPress={() => setFilterVisible(true)}>
@@ -2031,8 +2390,16 @@ const MapScreen = () => {
                   },
                 ]}
               >
-                <Image source={require('../../assets/icons/ambulance.png')} style={styles.ambulanceFloatingIcon} />
-                {lastIncident ? <View style={styles.ambulanceFloatingDot} /> : null}
+                <TouchableOpacity
+                  onPressIn={handleAmbulancePressSafe}
+                  onPress={handleAmbulancePressSafe}
+                  style={StyleSheet.absoluteFillObject}
+                  activeOpacity={0.8}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                >
+                  <Image source={require('../../assets/icons/ambulance.png')} style={styles.ambulanceFloatingIcon} />
+                  {lastIncident ? <View style={styles.ambulanceFloatingDot} /> : null}
+                </TouchableOpacity>
               </Animated.View>
             </View>
 
@@ -2293,6 +2660,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 50,
+    elevation: 100,
   },
 
   ambulanceFloatingIcon: {

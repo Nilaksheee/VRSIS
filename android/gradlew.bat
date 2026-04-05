@@ -37,6 +37,12 @@ if "%DIRNAME%"=="" set DIRNAME=.
 set APP_BASE_NAME=%~n0
 set APP_HOME=%DIRNAME%
 
+where node >NUL 2>&1
+if %ERRORLEVEL% equ 0 goto nodeFound
+if exist "%ProgramFiles%\nodejs\node.exe" set PATH=%ProgramFiles%\nodejs;%PATH%
+if exist "%ProgramFiles(x86)%\nodejs\node.exe" set PATH=%ProgramFiles(x86)%\nodejs;%PATH%
+:nodeFound
+
 @rem Resolve any "." and ".." in APP_HOME to make it shorter.
 for %%i in ("%APP_HOME%") do set APP_HOME=%%~fi
 

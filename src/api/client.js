@@ -7,7 +7,7 @@ const client = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 10000,
+  timeout: 30000,
 });
 
 // Add request interceptor
@@ -34,7 +34,22 @@ client.interceptors.request.use(
 // Add response interceptor for error handling
 client.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error?.config || {};
+    const isNetworkError = !error?.response;
+
+    // Retry once for network errors or 5xx errors
+    if ((isNetworkError || (error.response?.status >= 500)) && !config._retry) {
+      config._retry = true;
+      console.log(`Retrying request: ${config.url}`);
+      return new Promise(resolve => setTimeout(() => resolve(client(config)), 1500));
+    }
+
+    if (isNetworkError) {
+      console.warn(`[Network Error] Cannot reach server at: ${config.baseURL}${config.url}`);
+      console.warn(`Please ensure your backend server is running and the IP address in src/utils/constants.js is correct.`);
+    }
+
     console.log("API Error Details:", {
       message: error.message,
       url: error.config?.url,
@@ -42,8 +57,6 @@ client.interceptors.response.use(
       status: error.response?.status,
       data: error.response?.data
     });
-
-    // Standardize error format
     const customError = {
       message: error.response?.data?.message || error.message || 'Something went wrong',
       status: error.response?.status,

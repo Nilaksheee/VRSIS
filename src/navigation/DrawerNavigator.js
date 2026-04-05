@@ -177,7 +177,7 @@ const CustomDrawerContent = (props) => {
                     <TouchableOpacity
                       key={sub.subModuleId || sub.SubModuleID || subIndex}
                       style={styles.subModuleItem}
-                      onPress={() => props.navigation.navigate(sub.controller || sub.ControllerName || "GIS MAP")}
+                      onPress={() => props.navigation.navigate("MainNavigator", { screen: sub.controller || sub.ControllerName || "Map" })}
                     >
                       <View style={{ flexDirection: "row", alignItems: "center" }}>
                          <Ionicons name="ellipse-outline" size={10} color="#666" style={{ marginRight: 10 }} />

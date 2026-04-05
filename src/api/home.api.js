@@ -82,6 +82,9 @@ export const getCameraInfoForIncidentApi = async (cameraId) => {
   }
 };
 
+
+
+
 export const saveIncidentApi = async ({ cameraId, eventTypeId }) => {
   try {
     const response = await client.post('/Home/SaveIncident', { cameraId, eventTypeId });
@@ -91,6 +94,8 @@ export const saveIncidentApi = async ({ cameraId, eventTypeId }) => {
     throw new Error(error.response?.data?.message || 'Failed to save incident');
   }
 };
+
+
 
 export const getManualTransactionsApi = async () => {
   try {
@@ -109,6 +114,8 @@ export const getManualTransactionsApi = async () => {
     return { Data: [] };
   }
 };
+
+
 
 export const getRealtimeEventsApi = async (onChunkReceived) => {
   const base = String(API_BASE_URL || '').trim();
@@ -149,15 +156,18 @@ export const getRealtimeEventsApi = async (onChunkReceived) => {
       };
 
       xhr.onerror = (e) => {
-        console.error('[getRealtimeEventsApi] XHR Error:', e);
+        console.warn(`[getRealtimeEventsApi] Network Error while connecting to: ${url}`);
+        // Log minimal info to avoid cluttering console with generic XHR error objects
         resolve('');
       };
 
-      xhr.timeout = 60000; // Long timeout for streaming
-      xhr.ontimeout = () => {
-        console.warn('[getRealtimeEventsApi] XHR Timeout (60s)');
-        xhr.abort();
-        resolve('');
+      // SSE streams should not have a finite timeout; keep connection open
+      xhr.timeout = 0;
+      xhr.onabort = () => {
+        console.warn('[getRealtimeEventsApi] XHR Aborted by client');
+      };
+      xhr.onloadstart = () => {
+        console.log('[getRealtimeEventsApi] Stream started');
       };
 
       xhr.send();
@@ -177,3 +187,4 @@ export const getEventTypesApi = async () => {
     return { Data: [] };
   }
 };
+   

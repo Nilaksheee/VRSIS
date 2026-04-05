@@ -4,8 +4,8 @@ const COLORS = {
   primary: "#2563EB",
   accent: "#38BDF8",
 
-  textPrimary: "#FFFFFF",
-  textSecondary: "#94A3B8",
+  textPrimary: "#ffffff",
+  textSecondary: "#96accc",
 midnightblue : "#191970",
   chartBlue: "#38BDF8",
   danger: "#EF4444",
